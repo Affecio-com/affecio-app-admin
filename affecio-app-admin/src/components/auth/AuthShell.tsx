@@ -1,5 +1,6 @@
-import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { AuthBrandingPanel } from "@/components/auth/AuthBrandingPanel";
+import { DocumentTitle } from "@/components/layout/DocumentTitle";
+import { ThemeToggle } from "@/components/layout/ThemeToggle";
 
 interface AuthShellProps {
   title: string;
@@ -10,6 +11,7 @@ interface AuthShellProps {
 export function AuthShell({ title, description, children }: AuthShellProps) {
   return (
     <div className="relative flex min-h-screen items-center justify-center bg-affecio-bg px-4 py-8 sm:px-6 lg:px-10">
+      <DocumentTitle title={title} />
       <div className="absolute right-6 top-6">
         <ThemeToggle showLabel />
       </div>

@@ -12,6 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AdminAvatar } from "@/components/admin/AdminAvatar";
+import { DocumentTitle } from "@/components/layout/DocumentTitle";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { getPageTitleFromPath } from "@/lib/page-title";
 import { formatRelativeTime } from "@/lib/format";
@@ -32,6 +33,7 @@ export function AdminTopBar() {
 
   return (
     <header className="sticky top-0 z-20 flex h-14 items-center gap-4 border-b border-affecio-border bg-[var(--affecio-topbar)] px-6 backdrop-blur-md">
+      <DocumentTitle title={pageTitle} />
       <p className="min-w-0 truncate text-sm font-medium tracking-tight text-affecio-text">
         {pageTitle}
       </p>
