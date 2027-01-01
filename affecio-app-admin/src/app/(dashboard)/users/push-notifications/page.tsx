@@ -1,8 +1,8 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, Send, Users } from "lucide-react";
-import { useState } from "react";
+import { Bell, ImagePlus, Send, Users, X } from "lucide-react";
+import { useRef, useState } from "react";
 import { AdminUserCell } from "@/components/admin/AdminUserCell";
 import { AffecioButton } from "@/components/affecio/AffecioButton";
 import { AffecioCard } from "@/components/affecio/AffecioCard";
@@ -30,8 +30,30 @@ import {
   createPushCampaign,
   getPushCampaigns,
   getPushStats,
+  uploadPushCampaignImage,
   type PushAudience,
 } from "@/services/pushNotifications";
+
+const ACCEPT_IMAGE = "image/jpeg,image/png,image/webp";
+const MAX_IMAGE_BYTES = 1 * 1024 * 1024;
+
+function readFileAsBase64(file: File): Promise<{ contentType: string; dataBase64: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result !== "string") {
+        reject(new Error("Could not read file"));
+        return;
+      }
+      const comma = result.indexOf(",");
+      const dataBase64 = comma >= 0 ? result.slice(comma + 1) : result;
+      resolve({ contentType: file.type, dataBase64 });
+    };
+    reader.onerror = () => reject(new Error("Could not read file"));
+    reader.readAsDataURL(file);
+  });
+}
 
 const AUDIENCE_OPTIONS: { value: PushAudience; label: string; description: string }[] = [
   { value: "all", label: "All users", description: "Every registered app user" },
@@ -65,11 +87,23 @@ function PushNotificationsContent() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [formError, setFormError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [form, setForm] = useState({
     title: "",
     body: "",
     audience: "all" as PushAudience,
   });
+
+  function resetForm() {
+    setForm({ title: "", body: "", audience: "all" });
+    setImagePreview(null);
+    setImageUrl(null);
+    setUploadingImage(false);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
 
   const statsQuery = useQuery({
     queryKey: ["push", "stats"],
@@ -86,7 +120,7 @@ function PushNotificationsContent() {
     onSuccess: (result) => {
       void queryClient.invalidateQueries({ queryKey: ["push"] });
       setDialogOpen(false);
-      setForm({ title: "", body: "", audience: "all" });
+      resetForm();
       setFormError("");
       setSuccessMessage(
         result.dryRun
@@ -106,7 +140,45 @@ function PushNotificationsContent() {
       setFormError("Title and message are required.");
       return;
     }
-    sendMutation.mutate(form);
+    sendMutation.mutate({
+      ...form,
+      ...(imageUrl ? { imageUrl } : {}),
+    });
+  }
+
+  async function handleImagePick(file: File | undefined) {
+    if (!file) return;
+    setFormError("");
+    if (!ACCEPT_IMAGE.split(",").includes(file.type)) {
+      setFormError("Image must be JPEG, PNG, or WebP.");
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setFormError("Image must be under 1 MB.");
+      return;
+    }
+
+    const preview = URL.createObjectURL(file);
+    setImagePreview(preview);
+    setImageUrl(null);
+    setUploadingImage(true);
+    try {
+      const payload = await readFileAsBase64(file);
+      const uploaded = await uploadPushCampaignImage(payload);
+      setImageUrl(uploaded.imageUrl);
+    } catch (err) {
+      setImagePreview(null);
+      setImageUrl(null);
+      setFormError(getApiErrorMessage(err, "Failed to upload image."));
+    } finally {
+      setUploadingImage(false);
+    }
+  }
+
+  function clearImage() {
+    setImagePreview(null);
+    setImageUrl(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
   return (
@@ -157,10 +229,15 @@ function PushNotificationsContent() {
       <AffecioCard className="mb-6">
         <h2 className="text-lg font-semibold tracking-tight text-affecio-text">How it works</h2>
         <ul className="mt-3 list-inside list-disc space-y-1 text-sm text-affecio-muted">
-          <li>Compose a title and message, then choose your audience segment.</li>
-          <li>Notifications are delivered via Firebase Cloud Messaging when device tokens are registered.</li>
-          <li>Set <code className="text-affecio-text">FCM_SERVER_KEY</code> in the admin API env to enable live delivery.</li>
-          <li>Without FCM configured, campaigns are recorded in dry-run mode for testing.</li>
+          <li>Compose a title and message, optionally add an image, then choose your audience segment.</li>
+          <li>Notifications are delivered via AWS SNS to registered device tokens.</li>
+          <li>
+            Set <code className="text-affecio-text">AWS_REGION</code>,{" "}
+            <code className="text-affecio-text">AWS_ACCESS_KEY_ID</code>,{" "}
+            <code className="text-affecio-text">AWS_SECRET_ACCESS_KEY</code>, and{" "}
+            <code className="text-affecio-text">SNS_FCM_PLATFORM_ARN</code> on the admin API to enable live delivery.
+          </li>
+          <li>If SNS env is missing, campaigns are recorded in dry-run mode for testing.</li>
         </ul>
       </AffecioCard>
 
@@ -182,7 +259,19 @@ function PushNotificationsContent() {
           <DataTable
             data={campaignsQuery.data.data}
             columns={[
-              { key: "title", header: "Title", cell: (c) => c.title },
+              {
+                key: "title",
+                header: "Title",
+                cell: (c) => (
+                  <div className="flex items-center gap-2">
+                    {c.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={c.imageUrl} alt="" className="h-8 w-8 rounded object-cover" />
+                    ) : null}
+                    <span>{c.title}</span>
+                  </div>
+                ),
+              },
               {
                 key: "audience",
                 header: "Audience",
@@ -243,6 +332,43 @@ function PushNotificationsContent() {
               />
             </div>
             <div>
+              <label className="mb-1.5 block text-sm text-affecio-muted">Image (optional)</label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept={ACCEPT_IMAGE}
+                className="hidden"
+                onChange={(e) => void handleImagePick(e.target.files?.[0])}
+              />
+              {imagePreview ? (
+                <div className="relative overflow-hidden rounded-lg border border-affecio-border">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={imagePreview} alt="Campaign preview" className="max-h-40 w-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={clearImage}
+                    className="absolute right-2 top-2 rounded-full bg-black/70 p-1 text-white"
+                    aria-label="Remove image"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                  {uploadingImage ? (
+                    <p className="px-3 py-2 text-xs text-affecio-muted">Uploading image…</p>
+                  ) : null}
+                </div>
+              ) : (
+                <AffecioButton
+                  type="button"
+                  variant="secondary"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <ImagePlus className="mr-2 h-4 w-4" />
+                  Add image
+                </AffecioButton>
+              )}
+              <p className="mt-1.5 text-xs text-affecio-muted">JPEG, PNG, or WebP — max 1 MB.</p>
+            </div>
+            <div>
               <label className="mb-1.5 block text-sm text-affecio-muted">Audience</label>
               <div className="space-y-2">
                 {AUDIENCE_OPTIONS.map((opt) => (
@@ -271,7 +397,7 @@ function PushNotificationsContent() {
               <AffecioButton type="button" variant="secondary" onClick={() => setDialogOpen(false)}>
                 Cancel
               </AffecioButton>
-              <AffecioButton type="submit" disabled={sendMutation.isPending}>
+              <AffecioButton type="submit" disabled={sendMutation.isPending || uploadingImage || Boolean(imagePreview && !imageUrl)}>
                 {sendMutation.isPending ? "Sending…" : "Send notification"}
               </AffecioButton>
             </DialogFooter>

@@ -306,6 +306,14 @@ export async function deleteUser(id: string) {
     throw err;
   }
 
+  const existingPushTables = await prisma.$queryRaw<{ table_name: string }[]>`
+    SELECT table_name
+    FROM information_schema.tables
+    WHERE table_schema = 'public'
+      AND table_name IN ('PushToken', 'UserInboxNotification')
+  `;
+  const pushTableNames = new Set(existingPushTables.map((row) => row.table_name));
+
   await prisma.$transaction(async (tx) => {
     // CallSession -> User FK is RESTRICT; reports null out callSessionId on session delete.
     await tx.callSession.deleteMany({
@@ -328,6 +336,12 @@ export async function deleteUser(id: string) {
     await tx.userAdminAction.deleteMany({ where: { userId: id } });
     await tx.userAdminMeta.deleteMany({ where: { userId: id } });
     await tx.pushDeviceToken.deleteMany({ where: { userId: id } });
+    if (pushTableNames.has("PushToken")) {
+      await tx.pushToken.deleteMany({ where: { userId: id } });
+    }
+    if (pushTableNames.has("UserInboxNotification")) {
+      await tx.userInboxNotification.deleteMany({ where: { userId: id } });
+    }
 
     // Block, Match, Swipe, UserMedia, Report rows cascade from User delete.
     await tx.user.delete({ where: { id } });
@@ -465,10 +479,20 @@ export async function getUserById(id: string) {
       where: { userId: id },
       orderBy: { submittedAt: "desc" },
     }),
-    prisma.pushDeviceToken.findMany({
-      where: { userId: id },
-      orderBy: { updatedAt: "desc" },
-    }),
+    prisma.pushToken
+      .findMany({
+        where: { userId: id },
+        orderBy: { updatedAt: "desc" },
+      })
+      .catch(() => [])
+      .then(async (tokens) =>
+        tokens.length > 0
+          ? tokens
+          : prisma.pushDeviceToken.findMany({
+              where: { userId: id },
+              orderBy: { updatedAt: "desc" },
+            }),
+      ),
     prisma.userAdminAction.findMany({
       where: { userId: id },
       orderBy: { createdAt: "desc" },
@@ -612,7 +636,7 @@ export async function getUserById(id: string) {
     },
     pushTokens: pushTokens.map((t) => ({
       id: t.id,
-      platform: t.platform,
+      platform: t.platform ?? "unknown",
       updatedAt: t.updatedAt.toISOString(),
     })),
     stats: {

@@ -1,8 +1,17 @@
 import type { PushAudience } from "@prisma/client";
 import { adminRefSelect, serializeAdminRef } from "../lib/adminPhotos";
 import { prisma } from "../lib/prisma";
+import { ensurePlatformEndpoint, isSnsConfigured, publishFcmV1 } from "../lib/snsPush";
 
-const FCM_SERVER_KEY = process.env.FCM_SERVER_KEY;
+const INBOX_CATEGORY = "admin_broadcast";
+const INBOX_CHUNK = 500;
+
+type DeviceTarget = {
+  id: string;
+  token: string;
+  endpointArn: string | null;
+  source: "pushToken" | "legacy";
+};
 
 async function resolveAudienceUserIds(audience: PushAudience): Promise<string[]> {
   const now = new Date();
@@ -31,72 +40,147 @@ async function resolveAudienceUserIds(audience: PushAudience): Promise<string[]>
   return users.map((u) => u.id);
 }
 
-async function resolveTokensForAudience(audience: PushAudience): Promise<string[]> {
-  const userIds = await resolveAudienceUserIds(audience);
+async function loadPushTokensForUsers(userIds: string[]): Promise<DeviceTarget[]> {
   if (userIds.length === 0) return [];
 
-  const tokens = await prisma.pushDeviceToken.findMany({
-    where: { userId: { in: userIds } },
-    select: { token: true },
-  });
-  return tokens.map((t) => t.token);
-}
-
-async function sendFcmBatch(tokens: string[], title: string, body: string) {
-  if (!FCM_SERVER_KEY || tokens.length === 0) {
-    return { sent: 0, failed: tokens.length };
+  try {
+    const tokens = await prisma.pushToken.findMany({
+      where: { userId: { in: userIds } },
+      select: { id: true, token: true, endpointArn: true },
+    });
+    if (tokens.length > 0) {
+      return tokens.map((t) => ({
+        id: t.id,
+        token: t.token,
+        endpointArn: t.endpointArn,
+        source: "pushToken" as const,
+      }));
+    }
+  } catch {
+    // Shared PushToken table may not exist yet; fall back to legacy rows.
   }
 
-  const batchSize = 500;
+  const legacy = await prisma.pushDeviceToken.findMany({
+    where: { userId: { in: userIds } },
+    select: { id: true, token: true },
+  });
+  return legacy.map((t) => ({
+    id: t.id,
+    token: t.token,
+    endpointArn: null,
+    source: "legacy" as const,
+  }));
+}
+
+async function insertInboxNotifications(input: {
+  userIds: string[];
+  title: string;
+  body: string;
+  imageUrl?: string | null;
+  campaignId: string;
+}) {
+  if (input.userIds.length === 0) return;
+
+  const data = {
+    type: INBOX_CATEGORY,
+    category: INBOX_CATEGORY,
+    notificationId: input.campaignId,
+    ...(input.imageUrl ? { imageUrl: input.imageUrl } : {}),
+  };
+
+  for (let i = 0; i < input.userIds.length; i += INBOX_CHUNK) {
+    const chunk = input.userIds.slice(i, i + INBOX_CHUNK);
+    await prisma.userInboxNotification.createMany({
+      data: chunk.map((userId) => ({
+        userId,
+        title: input.title,
+        body: input.body,
+        imageUrl: input.imageUrl ?? null,
+        category: INBOX_CATEGORY,
+        data,
+      })),
+    });
+  }
+}
+
+async function sendViaSns(
+  targets: DeviceTarget[],
+  payload: { title: string; body: string; imageUrl?: string | null; notificationId: string },
+) {
   let sent = 0;
   let failed = 0;
 
-  for (let i = 0; i < tokens.length; i += batchSize) {
-    const chunk = tokens.slice(i, i + batchSize);
+  for (const target of targets) {
     try {
-      const res = await fetch("https://fcm.googleapis.com/fcm/send", {
-        method: "POST",
-        headers: {
-          Authorization: `key=${FCM_SERVER_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          registration_ids: chunk,
-          notification: { title, body },
-          data: { type: "marketing" },
-        }),
-      });
-
-      if (!res.ok) {
-        failed += chunk.length;
-        continue;
+      const endpointArn = await ensurePlatformEndpoint(target.token, target.endpointArn);
+      if (target.source === "pushToken" && endpointArn !== target.endpointArn) {
+        await prisma.pushToken.update({
+          where: { id: target.id },
+          data: { endpointArn },
+        });
       }
-
-      const payload = (await res.json()) as {
-        success?: number;
-        failure?: number;
-      };
-      sent += payload.success ?? 0;
-      failed += payload.failure ?? 0;
-    } catch {
-      failed += chunk.length;
+      await publishFcmV1(endpointArn, payload);
+      sent += 1;
+    } catch (err) {
+      failed += 1;
+      console.error("SNS push failed for a device token:", err instanceof Error ? err.message : err);
     }
   }
 
   return { sent, failed };
 }
 
+async function serializeCampaign(campaign: {
+  id: string;
+  title: string;
+  body: string;
+  imageUrl: string | null;
+  audience: PushAudience;
+  status: string;
+  sentCount: number;
+  failedCount: number;
+  targetCount: number;
+  sentAt: Date | null;
+  createdAt: Date;
+  createdBy: { id: string; name: string; email: string; role: string; photoKey: string | null };
+}) {
+  return {
+    id: campaign.id,
+    title: campaign.title,
+    body: campaign.body,
+    imageUrl: campaign.imageUrl,
+    audience: campaign.audience,
+    status: campaign.status,
+    sentCount: campaign.sentCount,
+    failedCount: campaign.failedCount,
+    targetCount: campaign.targetCount,
+    sentAt: campaign.sentAt?.toISOString() ?? null,
+    createdAt: campaign.createdAt.toISOString(),
+    createdBy: (await serializeAdminRef(campaign.createdBy))!,
+  };
+}
+
 export async function getPushStats() {
-  const [totalTokens, totalUsers, campaigns] = await Promise.all([
+  const [pushTokenCount, legacyTokenCount, totalUsers, campaigns] = await Promise.all([
+    prisma.pushToken.count().catch(() => 0),
     prisma.pushDeviceToken.count(),
     prisma.user.count(),
     prisma.pushCampaign.count(),
   ]);
 
+  const totalTokens = pushTokenCount > 0 ? pushTokenCount : legacyTokenCount;
+
+  let reachableUsers = 0;
+  if (pushTokenCount > 0) {
+    reachableUsers = await prisma.pushToken.groupBy({ by: ["userId"] }).then((g) => g.length);
+  } else if (legacyTokenCount > 0) {
+    reachableUsers = await prisma.pushDeviceToken.groupBy({ by: ["userId"] }).then((g) => g.length);
+  }
+
   return {
     totalTokens,
     totalUsers,
-    reachableUsers: totalTokens > 0 ? await prisma.pushDeviceToken.groupBy({ by: ["userId"] }).then((g) => g.length) : 0,
+    reachableUsers,
     campaignsSent: campaigns,
   };
 }
@@ -116,21 +200,7 @@ export async function listPushCampaigns(page = 1, pageSize = 20) {
   ]);
 
   return {
-    data: await Promise.all(
-      data.map(async (c) => ({
-        id: c.id,
-        title: c.title,
-        body: c.body,
-        audience: c.audience,
-        status: c.status,
-        sentCount: c.sentCount,
-        failedCount: c.failedCount,
-        targetCount: c.targetCount,
-        sentAt: c.sentAt?.toISOString() ?? null,
-        createdAt: c.createdAt.toISOString(),
-        createdBy: (await serializeAdminRef(c.createdBy))!,
-      })),
-    ),
+    data: await Promise.all(data.map((c) => serializeCampaign(c))),
     total,
     page,
     pageSize,
@@ -143,15 +213,19 @@ export async function createAndSendCampaign(input: {
   body: string;
   audience: PushAudience;
   createdById: string;
+  imageUrl?: string | null;
 }) {
   const userIds = await resolveAudienceUserIds(input.audience);
-  const tokens = await resolveTokensForAudience(input.audience);
+  const targets = await loadPushTokensForUsers(userIds);
   const targetCount = userIds.length;
+  const snsReady = isSnsConfigured();
+  const imageUrl = input.imageUrl?.trim() || null;
 
   const campaign = await prisma.pushCampaign.create({
     data: {
       title: input.title,
       body: input.body,
+      imageUrl,
       audience: input.audience,
       targetCount,
       createdById: input.createdById,
@@ -159,7 +233,22 @@ export async function createAndSendCampaign(input: {
     },
   });
 
-  if (tokens.length === 0) {
+  try {
+    await insertInboxNotifications({
+      userIds,
+      title: input.title,
+      body: input.body,
+      imageUrl,
+      campaignId: campaign.id,
+    });
+  } catch (err) {
+    console.error(
+      "Failed to insert inbox notifications:",
+      err instanceof Error ? err.message : err,
+    );
+  }
+
+  if (targets.length === 0) {
     const updated = await prisma.pushCampaign.update({
       where: { id: campaign.id },
       data: {
@@ -173,17 +262,17 @@ export async function createAndSendCampaign(input: {
 
     return {
       campaign: updated,
-      dryRun: !FCM_SERVER_KEY,
+      dryRun: !snsReady,
       message: "No device tokens registered for this audience.",
     };
   }
 
-  if (!FCM_SERVER_KEY) {
+  if (!snsReady) {
     const updated = await prisma.pushCampaign.update({
       where: { id: campaign.id },
       data: {
         status: "sent",
-        sentCount: tokens.length,
+        sentCount: targets.length,
         failedCount: 0,
         sentAt: new Date(),
       },
@@ -193,11 +282,16 @@ export async function createAndSendCampaign(input: {
     return {
       campaign: updated,
       dryRun: true,
-      message: `Dry run — would deliver to ${tokens.length} device(s). Set FCM_SERVER_KEY to send live.`,
+      message: `Dry run — SNS is not configured. Would deliver to ${targets.length} device(s). Set AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and SNS_FCM_PLATFORM_ARN to send live.`,
     };
   }
 
-  const { sent, failed } = await sendFcmBatch(tokens, input.title, input.body);
+  const { sent, failed } = await sendViaSns(targets, {
+    title: input.title,
+    body: input.body,
+    imageUrl,
+    notificationId: campaign.id,
+  });
 
   let status: "sent" | "failed" | "partial" = "sent";
   if (sent === 0 && failed > 0) status = "failed";
@@ -216,10 +310,8 @@ export async function createAndSendCampaign(input: {
 
   return {
     campaign: updated,
-    dryRun: !FCM_SERVER_KEY,
-    message: FCM_SERVER_KEY
-      ? `Delivered to ${sent} device(s).`
-      : "Campaign recorded (dry run — set FCM_SERVER_KEY to deliver pushes).",
+    dryRun: false,
+    message: `Delivered to ${sent} device(s) via AWS SNS.`,
   };
 }
 
@@ -228,16 +320,48 @@ export async function registerDeviceToken(input: {
   token: string;
   platform: string;
 }) {
-  return prisma.pushDeviceToken.upsert({
-    where: { token: input.token },
-    create: {
-      userId: input.userId,
-      token: input.token,
-      platform: input.platform,
-    },
-    update: {
-      userId: input.userId,
-      platform: input.platform,
-    },
+  try {
+    return await prisma.pushToken.upsert({
+      where: { token: input.token },
+      create: {
+        userId: input.userId,
+        token: input.token,
+        platform: input.platform,
+      },
+      update: {
+        userId: input.userId,
+        platform: input.platform,
+      },
+    });
+  } catch {
+    return prisma.pushDeviceToken.upsert({
+      where: { token: input.token },
+      create: {
+        userId: input.userId,
+        token: input.token,
+        platform: input.platform,
+      },
+      update: {
+        userId: input.userId,
+        platform: input.platform,
+      },
+    });
+  }
+}
+
+export async function listTokensForUser(userId: string) {
+  try {
+    const tokens = await prisma.pushToken.findMany({
+      where: { userId },
+      orderBy: { updatedAt: "desc" },
+    });
+    if (tokens.length > 0) return tokens;
+  } catch {
+    // Fall through to legacy table.
+  }
+
+  return prisma.pushDeviceToken.findMany({
+    where: { userId },
+    orderBy: { updatedAt: "desc" },
   });
 }

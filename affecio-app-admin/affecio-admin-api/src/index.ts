@@ -83,7 +83,15 @@ app.use((req, res, next) => {
   }
   adminCors(req, res, next);
 });
-app.use(express.json({ limit: "64kb" }));
+const jsonParserDefault = express.json({ limit: "64kb" });
+const jsonParserPushImage = express.json({ limit: "2mb" });
+app.use((req, res, next) => {
+  if (req.path === "/api/admin/v1/push/image") {
+    jsonParserPushImage(req, res, next);
+    return;
+  }
+  jsonParserDefault(req, res, next);
+});
 
 app.use("/api", routes);
 

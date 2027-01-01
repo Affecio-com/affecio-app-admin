@@ -372,10 +372,26 @@ model PushDeviceToken {
   @@index([userId])
 }
 
+/// Shared app table — mobile API owns writes; admin reads tokens and stores SNS endpoint ARNs.
+model PushToken {
+  id          String   @id @default(cuid())
+  userId      String
+  token       String   @unique
+  platform    String?
+  deviceId    String?
+  endpointArn String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId])
+  @@map("PushToken")
+}
+
 model PushCampaign {
   id          String             @id @default(cuid())
   title       String
   body        String
+  imageUrl    String?
   audience    PushAudience       @default(all)
   status      PushCampaignStatus @default(draft)
   sentCount   Int                @default(0)
@@ -390,6 +406,23 @@ model PushCampaign {
   @@index([createdById])
   @@index([status])
   @@index([createdAt])
+}
+
+/// In-app inbox rows written by admin broadcasts (and potentially the mobile API).
+model UserInboxNotification {
+  id        String    @id @default(cuid())
+  userId    String
+  title     String
+  body      String
+  imageUrl  String?
+  category  String
+  data      Json?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("UserInboxNotification")
 }
 
 model AuditLog {

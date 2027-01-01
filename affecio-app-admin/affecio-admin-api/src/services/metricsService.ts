@@ -76,7 +76,7 @@ export async function getAnalyticsDashboard() {
     prisma.callSession.count(),
     prisma.block.count(),
     prisma.userMedia.count(),
-    prisma.pushDeviceToken.count(),
+    prisma.pushToken.count().catch(() => 0).then(async (count) => (count > 0 ? count : prisma.pushDeviceToken.count())),
     prisma.$queryRaw<{ gender: string; count: bigint }[]>`
       SELECT gender, COUNT(*)::bigint AS count
       FROM "User"

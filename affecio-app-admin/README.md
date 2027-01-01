@@ -38,7 +38,7 @@ Frontend on **Vercel**, API on **Render** (`https://affecio-app-admin.onrender.c
 
 - Root Directory: `affecio-app-admin/affecio-admin-api`
 - Build: `npm install && npm run build` · Start: `npm start` · Health check: `/api/health`
-- Env: `NODE_ENV=production`, `DATABASE_URL`, `ADMIN_JWT_SECRET`, `ADMIN_REFRESH_SECRET`, `CORS_ORIGIN=https://<your-vercel-domain>`, R2 keys, optional `REDIS_URL`, `FCM_SERVER_KEY`, `SENTRY_DSN`.
+- Env: `NODE_ENV=production`, `DATABASE_URL`, `ADMIN_JWT_SECRET`, `ADMIN_REFRESH_SECRET`, `CORS_ORIGIN=https://<your-vercel-domain>`, R2 keys, optional `REDIS_URL`, AWS SNS (`AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `SNS_FCM_PLATFORM_ARN`), `SENTRY_DSN`. `FCM_SERVER_KEY` is unused/legacy.
 
 Local dev stays split: `npm run dev` here (`.env.local` → `http://localhost:4001/api`) and `npm run dev` in `affecio-admin-api`.
 

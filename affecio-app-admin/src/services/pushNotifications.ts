@@ -8,6 +8,7 @@ export interface PushCampaign {
   id: string;
   title: string;
   body: string;
+  imageUrl?: string | null;
   audience: PushAudience;
   status: PushCampaignStatus;
   sentCount: number;
@@ -29,6 +30,7 @@ export interface CreatePushCampaignInput {
   title: string;
   body: string;
   audience: PushAudience;
+  imageUrl?: string;
 }
 
 export async function getPushStats(): Promise<PushStats> {
@@ -55,4 +57,12 @@ export async function createPushCampaign(
     dryRun: boolean;
   }>("/push/campaigns", input);
   return { campaign: data.data, message: data.message, dryRun: data.dryRun };
+}
+
+export async function uploadPushCampaignImage(input: {
+  contentType: string;
+  dataBase64: string;
+}): Promise<{ imageUrl: string }> {
+  const { data } = await adminV1Client.post<{ data: { imageUrl: string } }>("/push/image", input);
+  return data.data;
 }
