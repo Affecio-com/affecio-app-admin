@@ -116,9 +116,12 @@ router.post(
     let buffer: Buffer | null = null;
     let declaredType: string | undefined;
 
-    if (req.file) {
-      buffer = req.file.buffer;
-      declaredType = req.file.mimetype;
+    const uploadedFile = (
+      req as typeof req & { file?: { buffer: Buffer; mimetype: string } }
+    ).file;
+    if (uploadedFile) {
+      buffer = uploadedFile.buffer;
+      declaredType = uploadedFile.mimetype;
     } else {
       const parsed = uploadImageJsonSchema.safeParse(req.body);
       if (!parsed.success) {
