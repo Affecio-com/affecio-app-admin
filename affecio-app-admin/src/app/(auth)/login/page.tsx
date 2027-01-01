@@ -103,6 +103,10 @@ function LoginPageContent() {
         <Link href="https://affecio.com" className="affecio-link">
           affecio.com
         </Link>
+        {" · "}
+        <Link href="/status" className="affecio-link">
+          System status
+        </Link>
       </p>
     </AuthShell>
   );

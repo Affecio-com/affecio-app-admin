@@ -402,26 +402,48 @@ model PushCampaign {
   sentAt      DateTime?
   createdAt   DateTime           @default(now())
   updatedAt   DateTime           @updatedAt
+  recipients  PushCampaignRecipient[]
 
   @@index([createdById])
   @@index([status])
   @@index([createdAt])
 }
 
+model PushCampaignRecipient {
+  id             String             @id @default(cuid())
+  campaignId     String
+  campaign       PushCampaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  userId         String
+  inboxId        String?
+  deliveryStatus String
+  error          String?
+  openedAt       DateTime?
+  readAt         DateTime?
+  lastAction     String?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  @@unique([campaignId, userId])
+  @@index([campaignId])
+  @@index([userId])
+}
+
 /// In-app inbox rows written by admin broadcasts (and potentially the mobile API).
 model UserInboxNotification {
-  id        String    @id @default(cuid())
-  userId    String
-  title     String
-  body      String
-  imageUrl  String?
-  category  String
-  data      Json?
-  readAt    DateTime?
-  createdAt DateTime  @default(now())
+  id         String    @id @default(cuid())
+  userId     String
+  campaignId String?
+  title      String
+  body       String
+  imageUrl   String?
+  category   String
+  data       Json?
+  readAt     DateTime?
+  createdAt  DateTime  @default(now())
 
   @@index([userId])
   @@index([createdAt])
+  @@index([campaignId])
   @@map("UserInboxNotification")
 }
 

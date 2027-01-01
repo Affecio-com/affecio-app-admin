@@ -14,7 +14,7 @@ import developersRoutes from "./developers";
 import pushNotificationsRoutes from "./pushNotifications";
 import adminUsersRoutes from "./adminUsers";
 import adminInvitesRoutes from "./adminInvites";
-import { getPublicStatusSnapshot } from "../services/healthService";
+import { getLiveStatusSnapshot, getPublicStatusSnapshot } from "../services/healthService";
 import { rateLimit } from "../middleware/rateLimit";
 import { prisma } from "../lib/prisma";
 
@@ -61,8 +61,15 @@ router.get("/health", rateLimit(60, 60_000), async (_req, res) => {
 });
 
 router.get("/status", rateLimit(120, 60_000), async (_req, res) => {
-  const data = await getPublicStatusSnapshot();
-  res.json({ data });
+  const live = await getLiveStatusSnapshot();
+  let data: Awaited<ReturnType<typeof getPublicStatusSnapshot>> | null = null;
+  try {
+    data = await getPublicStatusSnapshot();
+  } catch (err) {
+    console.error("Public status snapshot failed:", err instanceof Error ? err.message : err);
+  }
+  res.set("Cache-Control", "no-store");
+  res.json({ data, live });
 });
 
 router.use("/admin/auth/invite", adminInvitesRoutes);

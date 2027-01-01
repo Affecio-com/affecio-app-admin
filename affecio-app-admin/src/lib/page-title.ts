@@ -22,6 +22,7 @@ export function getPageTitleFromPath(pathname: string): string {
     if (segments.length === 1) return navMatch.label;
     const detailKey = segments[segments.length - 1];
     if (detailTitles[detailKey]) return detailTitles[detailKey];
+    if (segments[0] === "users" && segments[1] === "push-notifications") return "Campaign detail";
     if (segments[0] === "users") return "User detail";
     if (segments[0] === "reports") return "Report detail";
     if (segments[0] === "verifications") return "Verification review";

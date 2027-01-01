@@ -35,3 +35,42 @@ CREATE TABLE IF NOT EXISTS "UserInboxNotification" (
 
 CREATE INDEX IF NOT EXISTS "UserInboxNotification_userId_idx" ON "UserInboxNotification"("userId");
 CREATE INDEX IF NOT EXISTS "UserInboxNotification_createdAt_idx" ON "UserInboxNotification"("createdAt");
+
+ALTER TABLE "UserInboxNotification" ADD COLUMN IF NOT EXISTS "campaignId" TEXT;
+CREATE INDEX IF NOT EXISTS "UserInboxNotification_campaignId_idx" ON "UserInboxNotification"("campaignId");
+
+CREATE TABLE IF NOT EXISTS "PushCampaignRecipient" (
+  "id" TEXT NOT NULL,
+  "campaignId" TEXT NOT NULL,
+  "userId" TEXT NOT NULL,
+  "inboxId" TEXT,
+  "deliveryStatus" TEXT NOT NULL,
+  "error" TEXT,
+  "openedAt" TIMESTAMP(3),
+  "readAt" TIMESTAMP(3),
+  "lastAction" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "PushCampaignRecipient_pkey" PRIMARY KEY ("id")
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS "PushCampaignRecipient_campaignId_userId_key"
+  ON "PushCampaignRecipient"("campaignId", "userId");
+CREATE INDEX IF NOT EXISTS "PushCampaignRecipient_campaignId_idx" ON "PushCampaignRecipient"("campaignId");
+CREATE INDEX IF NOT EXISTS "PushCampaignRecipient_userId_idx" ON "PushCampaignRecipient"("userId");
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM information_schema.table_constraints
+    WHERE table_schema = 'public'
+      AND table_name = 'PushCampaignRecipient'
+      AND constraint_name = 'PushCampaignRecipient_campaignId_fkey'
+  ) THEN
+    ALTER TABLE "PushCampaignRecipient"
+      ADD CONSTRAINT "PushCampaignRecipient_campaignId_fkey"
+      FOREIGN KEY ("campaignId") REFERENCES "PushCampaign"("id")
+      ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;

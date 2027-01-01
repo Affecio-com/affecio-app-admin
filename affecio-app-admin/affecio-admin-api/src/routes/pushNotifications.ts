@@ -94,6 +94,33 @@ router.get("/campaigns", async (req, res) => {
   res.json(result);
 });
 
+router.get("/campaigns/:id/recipients", async (req, res) => {
+  const id = getRouteParam(req.params.id);
+  const filterRaw = String(req.query.filter ?? "all");
+  const allowed = ["all", "viewed", "not_viewed", "failed", "no_token"] as const;
+  const filter = (allowed as readonly string[]).includes(filterRaw)
+    ? (filterRaw as (typeof allowed)[number])
+    : "all";
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize) || 20));
+  const result = await pushService.listPushCampaignRecipients(id, filter, page, pageSize);
+  if (!result) {
+    res.status(404).json({ message: "Campaign not found" });
+    return;
+  }
+  res.json(result);
+});
+
+router.get("/campaigns/:id", async (req, res) => {
+  const id = getRouteParam(req.params.id);
+  const campaign = await pushService.getPushCampaign(id);
+  if (!campaign) {
+    res.status(404).json({ message: "Campaign not found" });
+    return;
+  }
+  res.json({ data: campaign });
+});
+
 router.post(
   "/image",
   (req, res, next) => {

@@ -33,6 +33,35 @@ export interface CreatePushCampaignInput {
   imageUrl?: string;
 }
 
+export type PushDeliveryStatus = "sent" | "failed" | "skipped" | "no_token" | "dry_run";
+export type PushRecipientFilter = "all" | "viewed" | "not_viewed" | "failed" | "no_token";
+
+export interface PushCampaignCounts {
+  targeted: number;
+  sent: number;
+  failed: number;
+  viewed: number;
+  notViewed: number;
+  noToken: number;
+}
+
+export interface PushCampaignDetail extends PushCampaign {
+  counts: PushCampaignCounts;
+}
+
+export interface PushCampaignRecipient {
+  id: string;
+  userId: string;
+  name: string | null;
+  email: string | null;
+  phoneNumber: string | null;
+  deliveryStatus: PushDeliveryStatus;
+  openedAt: string | null;
+  readAt: string | null;
+  lastAction: string | null;
+  error: string | null;
+}
+
 export async function getPushStats(): Promise<PushStats> {
   const { data } = await adminV1Client.get<{ data: PushStats }>("/push/stats");
   return data.data;
@@ -65,4 +94,24 @@ export async function uploadPushCampaignImage(input: {
 }): Promise<{ imageUrl: string }> {
   const { data } = await adminV1Client.post<{ data: { imageUrl: string } }>("/push/image", input);
   return data.data;
+}
+
+export async function getPushCampaign(id: string): Promise<PushCampaignDetail> {
+  const { data } = await adminV1Client.get<{ data: PushCampaignDetail }>(`/push/campaigns/${id}`);
+  return data.data;
+}
+
+export async function getPushCampaignRecipients(
+  id: string,
+  params?: {
+    filter?: PushRecipientFilter;
+    page?: number;
+    pageSize?: number;
+  },
+): Promise<PaginatedResponse<PushCampaignRecipient>> {
+  const { data } = await adminV1Client.get<PaginatedResponse<PushCampaignRecipient>>(
+    `/push/campaigns/${id}/recipients`,
+    { params },
+  );
+  return data;
 }

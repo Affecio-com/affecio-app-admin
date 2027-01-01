@@ -1,4 +1,4 @@
-import type { PushAudience } from "@prisma/client";
+import type { Prisma, PushAudience } from "@prisma/client";
 import { adminRefSelect, serializeAdminRef } from "../lib/adminPhotos";
 import { prisma } from "../lib/prisma";
 import { ensurePlatformEndpoint, isSnsConfigured, publishFcmV1 } from "../lib/snsPush";
@@ -6,11 +6,22 @@ import { ensurePlatformEndpoint, isSnsConfigured, publishFcmV1 } from "../lib/sn
 const INBOX_CATEGORY = "admin_broadcast";
 const INBOX_CHUNK = 500;
 
+export type PushDeliveryStatus = "sent" | "failed" | "skipped" | "no_token" | "dry_run";
+export type RecipientFilter = "all" | "viewed" | "not_viewed" | "failed" | "no_token";
+
 type DeviceTarget = {
   id: string;
+  userId: string;
   token: string;
   endpointArn: string | null;
   source: "pushToken" | "legacy";
+};
+
+type RecipientWrite = {
+  userId: string;
+  inboxId: string | null;
+  deliveryStatus: PushDeliveryStatus;
+  error: string | null;
 };
 
 async function resolveAudienceUserIds(audience: PushAudience): Promise<string[]> {
@@ -46,11 +57,12 @@ async function loadPushTokensForUsers(userIds: string[]): Promise<DeviceTarget[]
   try {
     const tokens = await prisma.pushToken.findMany({
       where: { userId: { in: userIds } },
-      select: { id: true, token: true, endpointArn: true },
+      select: { id: true, userId: true, token: true, endpointArn: true },
     });
     if (tokens.length > 0) {
       return tokens.map((t) => ({
         id: t.id,
+        userId: t.userId,
         token: t.token,
         endpointArn: t.endpointArn,
         source: "pushToken" as const,
@@ -62,10 +74,11 @@ async function loadPushTokensForUsers(userIds: string[]): Promise<DeviceTarget[]
 
   const legacy = await prisma.pushDeviceToken.findMany({
     where: { userId: { in: userIds } },
-    select: { id: true, token: true },
+    select: { id: true, userId: true, token: true },
   });
   return legacy.map((t) => ({
     id: t.id,
+    userId: t.userId,
     token: t.token,
     endpointArn: null,
     source: "legacy" as const,
@@ -78,13 +91,15 @@ async function insertInboxNotifications(input: {
   body: string;
   imageUrl?: string | null;
   campaignId: string;
-}) {
-  if (input.userIds.length === 0) return;
+}): Promise<Map<string, string>> {
+  const inboxByUser = new Map<string, string>();
+  if (input.userIds.length === 0) return inboxByUser;
 
   const data = {
     type: INBOX_CATEGORY,
     category: INBOX_CATEGORY,
     notificationId: input.campaignId,
+    campaignId: input.campaignId,
     ...(input.imageUrl ? { imageUrl: input.imageUrl } : {}),
   };
 
@@ -93,6 +108,7 @@ async function insertInboxNotifications(input: {
     await prisma.userInboxNotification.createMany({
       data: chunk.map((userId) => ({
         userId,
+        campaignId: input.campaignId,
         title: input.title,
         body: input.body,
         imageUrl: input.imageUrl ?? null,
@@ -100,7 +116,17 @@ async function insertInboxNotifications(input: {
         data,
       })),
     });
+
+    const rows = await prisma.userInboxNotification.findMany({
+      where: { campaignId: input.campaignId, userId: { in: chunk } },
+      select: { id: true, userId: true },
+    });
+    for (const row of rows) {
+      if (!inboxByUser.has(row.userId)) inboxByUser.set(row.userId, row.id);
+    }
   }
+
+  return inboxByUser;
 }
 
 async function sendViaSns(
@@ -109,8 +135,10 @@ async function sendViaSns(
 ) {
   let sent = 0;
   let failed = 0;
+  const byUser = new Map<string, { sent: number; failed: number; error: string | null }>();
 
   for (const target of targets) {
+    const current = byUser.get(target.userId) ?? { sent: 0, failed: 0, error: null };
     try {
       const endpointArn = await ensurePlatformEndpoint(target.token, target.endpointArn);
       if (target.source === "pushToken" && endpointArn !== target.endpointArn) {
@@ -121,13 +149,111 @@ async function sendViaSns(
       }
       await publishFcmV1(endpointArn, payload);
       sent += 1;
+      current.sent += 1;
     } catch (err) {
       failed += 1;
-      console.error("SNS push failed for a device token:", err instanceof Error ? err.message : err);
+      current.failed += 1;
+      current.error = err instanceof Error ? err.message : "SNS push failed";
+      console.error("SNS push failed for a device token:", current.error);
     }
+    byUser.set(target.userId, current);
   }
 
-  return { sent, failed };
+  return { sent, failed, byUser };
+}
+
+function tokensByUser(targets: DeviceTarget[]): Map<string, DeviceTarget[]> {
+  const map = new Map<string, DeviceTarget[]>();
+  for (const target of targets) {
+    const list = map.get(target.userId) ?? [];
+    list.push(target);
+    map.set(target.userId, list);
+  }
+  return map;
+}
+
+function buildRecipientRows(input: {
+  userIds: string[];
+  inboxByUser: Map<string, string>;
+  tokens: Map<string, DeviceTarget[]>;
+  dryRun: boolean;
+  snsByUser?: Map<string, { sent: number; failed: number; error: string | null }>;
+}): RecipientWrite[] {
+  return input.userIds.map((userId) => {
+    const inboxId = input.inboxByUser.get(userId) ?? null;
+    const userTokens = input.tokens.get(userId) ?? [];
+    if (userTokens.length === 0) {
+      return { userId, inboxId, deliveryStatus: "no_token", error: null };
+    }
+    if (input.dryRun) {
+      return { userId, inboxId, deliveryStatus: "dry_run", error: null };
+    }
+    const result = input.snsByUser?.get(userId);
+    if (!result || (result.sent === 0 && result.failed === 0)) {
+      return { userId, inboxId, deliveryStatus: "skipped", error: "No delivery attempt recorded." };
+    }
+    if (result.sent > 0) {
+      return { userId, inboxId, deliveryStatus: "sent", error: result.failed > 0 ? result.error : null };
+    }
+    return { userId, inboxId, deliveryStatus: "failed", error: result.error };
+  });
+}
+
+async function writeCampaignRecipients(campaignId: string, rows: RecipientWrite[]) {
+  if (rows.length === 0) return;
+
+  for (let i = 0; i < rows.length; i += INBOX_CHUNK) {
+    const chunk = rows.slice(i, i + INBOX_CHUNK);
+    await prisma.pushCampaignRecipient.createMany({
+      data: chunk.map((row) => ({
+        campaignId,
+        userId: row.userId,
+        inboxId: row.inboxId,
+        deliveryStatus: row.deliveryStatus,
+        error: row.error,
+      })),
+      skipDuplicates: true,
+    });
+  }
+}
+
+async function syncRecipientReads(campaignId: string) {
+  await prisma.$executeRaw`
+    UPDATE "PushCampaignRecipient" AS r
+    SET
+      "readAt" = i."readAt",
+      "lastAction" = COALESCE(r."lastAction", 'read'),
+      "updatedAt" = CURRENT_TIMESTAMP
+    FROM "UserInboxNotification" AS i
+    WHERE r."campaignId" = ${campaignId}
+      AND r."inboxId" = i."id"
+      AND r."readAt" IS NULL
+      AND i."readAt" IS NOT NULL
+  `;
+}
+
+function viewedWhere(): Prisma.PushCampaignRecipientWhereInput {
+  return {
+    OR: [{ readAt: { not: null } }, { openedAt: { not: null } }],
+  };
+}
+
+function recipientFilterWhere(
+  campaignId: string,
+  filter: RecipientFilter,
+): Prisma.PushCampaignRecipientWhereInput {
+  switch (filter) {
+    case "viewed":
+      return { campaignId, ...viewedWhere() };
+    case "not_viewed":
+      return { campaignId, readAt: null, openedAt: null };
+    case "failed":
+      return { campaignId, deliveryStatus: "failed" };
+    case "no_token":
+      return { campaignId, deliveryStatus: "no_token" };
+    default:
+      return { campaignId };
+  }
 }
 
 async function serializeCampaign(campaign: {
@@ -233,8 +359,9 @@ export async function createAndSendCampaign(input: {
     },
   });
 
+  let inboxByUser = new Map<string, string>();
   try {
-    await insertInboxNotifications({
+    inboxByUser = await insertInboxNotifications({
       userIds,
       title: input.title,
       body: input.body,
@@ -248,7 +375,27 @@ export async function createAndSendCampaign(input: {
     );
   }
 
+  const tokens = tokensByUser(targets);
+
+  const persistRecipients = async (
+    dryRun: boolean,
+    snsByUser?: Map<string, { sent: number; failed: number; error: string | null }>,
+  ) => {
+    try {
+      await writeCampaignRecipients(
+        campaign.id,
+        buildRecipientRows({ userIds, inboxByUser, tokens, dryRun, snsByUser }),
+      );
+    } catch (err) {
+      console.error(
+        "Failed to write campaign recipients:",
+        err instanceof Error ? err.message : err,
+      );
+    }
+  };
+
   if (targets.length === 0) {
+    await persistRecipients(!snsReady);
     const updated = await prisma.pushCampaign.update({
       where: { id: campaign.id },
       data: {
@@ -268,6 +415,7 @@ export async function createAndSendCampaign(input: {
   }
 
   if (!snsReady) {
+    await persistRecipients(true);
     const updated = await prisma.pushCampaign.update({
       where: { id: campaign.id },
       data: {
@@ -286,12 +434,14 @@ export async function createAndSendCampaign(input: {
     };
   }
 
-  const { sent, failed } = await sendViaSns(targets, {
+  const { sent, failed, byUser } = await sendViaSns(targets, {
     title: input.title,
     body: input.body,
     imageUrl,
     notificationId: campaign.id,
   });
+
+  await persistRecipients(false, byUser);
 
   let status: "sent" | "failed" | "partial" = "sent";
   if (sent === 0 && failed > 0) status = "failed";
@@ -312,6 +462,106 @@ export async function createAndSendCampaign(input: {
     campaign: updated,
     dryRun: false,
     message: `Delivered to ${sent} device(s) via AWS SNS.`,
+  };
+}
+
+export async function getPushCampaign(id: string) {
+  const campaign = await prisma.pushCampaign.findUnique({
+    where: { id },
+    include: { createdBy: { select: adminRefSelect } },
+  });
+  if (!campaign) return null;
+
+  try {
+    await syncRecipientReads(id);
+  } catch (err) {
+    console.error("Failed to sync recipient reads:", err instanceof Error ? err.message : err);
+  }
+
+  const [recipientCount, sent, failed, viewed, noToken] = await Promise.all([
+    prisma.pushCampaignRecipient.count({ where: { campaignId: id } }),
+    prisma.pushCampaignRecipient.count({
+      where: { campaignId: id, deliveryStatus: { in: ["sent", "dry_run"] } },
+    }),
+    prisma.pushCampaignRecipient.count({ where: { campaignId: id, deliveryStatus: "failed" } }),
+    prisma.pushCampaignRecipient.count({ where: { campaignId: id, ...viewedWhere() } }),
+    prisma.pushCampaignRecipient.count({ where: { campaignId: id, deliveryStatus: "no_token" } }),
+  ]);
+
+  const targeted = recipientCount > 0 ? recipientCount : campaign.targetCount;
+  const viewedCount = recipientCount > 0 ? viewed : 0;
+
+  return {
+    ...(await serializeCampaign(campaign)),
+    counts: {
+      targeted,
+      sent: recipientCount > 0 ? sent : campaign.sentCount,
+      failed: recipientCount > 0 ? failed : campaign.failedCount,
+      viewed: viewedCount,
+      notViewed: Math.max(0, targeted - viewedCount),
+      noToken: recipientCount > 0 ? noToken : 0,
+    },
+  };
+}
+
+export async function listPushCampaignRecipients(
+  campaignId: string,
+  filter: RecipientFilter = "all",
+  page = 1,
+  pageSize = 20,
+) {
+  const campaign = await prisma.pushCampaign.findUnique({
+    where: { id: campaignId },
+    select: { id: true },
+  });
+  if (!campaign) return null;
+
+  try {
+    await syncRecipientReads(campaignId);
+  } catch (err) {
+    console.error("Failed to sync recipient reads:", err instanceof Error ? err.message : err);
+  }
+
+  const where = recipientFilterWhere(campaignId, filter);
+  const skip = (page - 1) * pageSize;
+  const [rows, total] = await Promise.all([
+    prisma.pushCampaignRecipient.findMany({
+      where,
+      skip,
+      take: pageSize,
+      orderBy: { createdAt: "asc" },
+    }),
+    prisma.pushCampaignRecipient.count({ where }),
+  ]);
+
+  const users = rows.length
+    ? await prisma.user.findMany({
+        where: { id: { in: rows.map((row) => row.userId) } },
+        select: { id: true, name: true, email: true, phoneNumber: true },
+      })
+    : [];
+  const userById = new Map(users.map((user) => [user.id, user]));
+
+  return {
+    data: rows.map((row) => {
+      const user = userById.get(row.userId);
+      return {
+        id: row.id,
+        userId: row.userId,
+        name: user?.name ?? null,
+        email: user?.email ?? null,
+        phoneNumber: user?.phoneNumber ?? null,
+        deliveryStatus: row.deliveryStatus,
+        openedAt: row.openedAt?.toISOString() ?? null,
+        readAt: row.readAt?.toISOString() ?? null,
+        lastAction: row.lastAction,
+        error: row.error,
+      };
+    }),
+    total,
+    page,
+    pageSize,
+    totalPages: Math.ceil(total / pageSize),
   };
 }
 

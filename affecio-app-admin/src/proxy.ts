@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
 const AUTH_PATHS = ["/login", "/mfa", "/invite"];
+const PUBLIC_PATHS = ["/status"];
 const SESSION_COOKIE = "affecio_admin_session";
 const STALE_JWT_COOKIE = "affecio_admin_token";
 
@@ -14,6 +15,11 @@ export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const hasSession = Boolean(request.cookies.get(SESSION_COOKIE)?.value);
   const isAuthRoute = AUTH_PATHS.some((path) => pathname.startsWith(path));
+  const isPublicRoute = PUBLIC_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
+
+  if (isPublicRoute) {
+    return withClearedStaleJwt(NextResponse.next());
+  }
 
   if (isAuthRoute) {
     if (hasSession && !pathname.startsWith("/invite")) {

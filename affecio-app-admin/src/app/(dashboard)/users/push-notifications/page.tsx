@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, ImagePlus, Send, Users, X } from "lucide-react";
+import Link from "next/link";
 import { useRef, useState } from "react";
 import { AdminUserCell } from "@/components/admin/AdminUserCell";
 import { AffecioButton } from "@/components/affecio/AffecioButton";
@@ -297,103 +298,117 @@ function PushNotificationsContent() {
                 header: "Created",
                 cell: (c) => formatDateTime(c.createdAt),
               },
+              {
+                key: "details",
+                header: "",
+                cell: (c) => (
+                  <Link
+                    href={`/users/push-notifications/${c.id}`}
+                    className="text-sm font-medium text-affecio-text underline-offset-2 hover:underline"
+                  >
+                    Details
+                  </Link>
+                ),
+              },
             ]}
           />
         )}
       </ContentPanel>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="border-affecio-border bg-affecio-surface sm:max-w-lg">
+        <DialogContent className="flex max-h-[90vh] flex-col overflow-hidden border-affecio-border bg-affecio-surface sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>New push campaign</DialogTitle>
             <DialogDescription>
               Send a promotional or update notification to app users.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleSend} className="space-y-4">
-            <div>
-              <label className="mb-1.5 block text-sm text-affecio-muted">Title</label>
-              <Input
-                value={form.title}
-                onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
-                placeholder="Summer promo — 50% off Premium"
-                maxLength={120}
-              />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-sm text-affecio-muted">Message</label>
-              <textarea
-                value={form.body}
-                onChange={(e) => setForm((f) => ({ ...f, body: e.target.value }))}
-                placeholder="Tap to see what's new in Affecio this week…"
-                maxLength={500}
-                rows={4}
-                className="w-full rounded-md border border-affecio-border bg-affecio-input px-3 py-2 text-sm text-affecio-text placeholder:text-affecio-muted focus:outline-none focus:ring-1 focus:ring-white/20"
-              />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-sm text-affecio-muted">Image (optional)</label>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept={ACCEPT_IMAGE}
-                className="hidden"
-                onChange={(e) => void handleImagePick(e.target.files?.[0])}
-              />
-              {imagePreview ? (
-                <div className="relative overflow-hidden rounded-lg border border-affecio-border">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={imagePreview} alt="Campaign preview" className="max-h-40 w-full object-cover" />
-                  <button
-                    type="button"
-                    onClick={clearImage}
-                    className="absolute right-2 top-2 rounded-full bg-black/70 p-1 text-white"
-                    aria-label="Remove image"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                  {uploadingImage ? (
-                    <p className="px-3 py-2 text-xs text-affecio-muted">Uploading image…</p>
-                  ) : null}
-                </div>
-              ) : (
-                <AffecioButton
-                  type="button"
-                  variant="secondary"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <ImagePlus className="mr-2 h-4 w-4" />
-                  Add image
-                </AffecioButton>
-              )}
-              <p className="mt-1.5 text-xs text-affecio-muted">JPEG, PNG, or WebP — max 1 MB.</p>
-            </div>
-            <div>
-              <label className="mb-1.5 block text-sm text-affecio-muted">Audience</label>
-              <div className="space-y-2">
-                {AUDIENCE_OPTIONS.map((opt) => (
-                  <label
-                    key={opt.value}
-                    className="flex cursor-pointer items-start gap-3 rounded-lg border border-affecio-border p-3 transition-colors hover:bg-affecio-input"
-                  >
-                    <input
-                      type="radio"
-                      name="audience"
-                      value={opt.value}
-                      checked={form.audience === opt.value}
-                      onChange={() => setForm((f) => ({ ...f, audience: opt.value }))}
-                      className="mt-1"
-                    />
-                    <div>
-                      <p className="text-sm font-medium text-affecio-text">{opt.label}</p>
-                      <p className="text-xs text-affecio-muted">{opt.description}</p>
-                    </div>
-                  </label>
-                ))}
+          <form onSubmit={handleSend} className="flex min-h-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
+              <div>
+                <label className="mb-1.5 block text-sm text-affecio-muted">Title</label>
+                <Input
+                  value={form.title}
+                  onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
+                  placeholder="Summer promo — 50% off Premium"
+                  maxLength={120}
+                />
               </div>
+              <div>
+                <label className="mb-1.5 block text-sm text-affecio-muted">Message</label>
+                <textarea
+                  value={form.body}
+                  onChange={(e) => setForm((f) => ({ ...f, body: e.target.value }))}
+                  placeholder="Tap to see what's new in Affecio this week…"
+                  maxLength={500}
+                  rows={4}
+                  className="w-full rounded-md border border-affecio-border bg-affecio-input px-3 py-2 text-sm text-affecio-text placeholder:text-affecio-muted focus:outline-none focus:ring-1 focus:ring-white/20"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-sm text-affecio-muted">Image (optional)</label>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={ACCEPT_IMAGE}
+                  className="hidden"
+                  onChange={(e) => void handleImagePick(e.target.files?.[0])}
+                />
+                {imagePreview ? (
+                  <div className="relative overflow-hidden rounded-lg border border-affecio-border">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={imagePreview} alt="Campaign preview" className="max-h-40 w-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={clearImage}
+                      className="absolute right-2 top-2 rounded-full bg-black/70 p-1 text-white"
+                      aria-label="Remove image"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                    {uploadingImage ? (
+                      <p className="px-3 py-2 text-xs text-affecio-muted">Uploading image…</p>
+                    ) : null}
+                  </div>
+                ) : (
+                  <AffecioButton
+                    type="button"
+                    variant="secondary"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <ImagePlus className="mr-2 h-4 w-4" />
+                    Add image
+                  </AffecioButton>
+                )}
+                <p className="mt-1.5 text-xs text-affecio-muted">JPEG, PNG, or WebP — max 1 MB.</p>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-sm text-affecio-muted">Audience</label>
+                <div className="space-y-2">
+                  {AUDIENCE_OPTIONS.map((opt) => (
+                    <label
+                      key={opt.value}
+                      className="flex cursor-pointer items-start gap-3 rounded-lg border border-affecio-border p-3 transition-colors hover:bg-affecio-input"
+                    >
+                      <input
+                        type="radio"
+                        name="audience"
+                        value={opt.value}
+                        checked={form.audience === opt.value}
+                        onChange={() => setForm((f) => ({ ...f, audience: opt.value }))}
+                        className="mt-1"
+                      />
+                      <div>
+                        <p className="text-sm font-medium text-affecio-text">{opt.label}</p>
+                        <p className="text-xs text-affecio-muted">{opt.description}</p>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              {formError ? <ApiErrorMessage message={formError} /> : null}
             </div>
-            {formError ? <ApiErrorMessage message={formError} /> : null}
-            <DialogFooter>
+            <DialogFooter className="shrink-0 pt-4">
               <AffecioButton type="button" variant="secondary" onClick={() => setDialogOpen(false)}>
                 Cancel
               </AffecioButton>
